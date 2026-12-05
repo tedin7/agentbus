@@ -79,6 +79,9 @@ func TestIterationsCacheTokensAndNoDoubleCount(t *testing.T) {
 			u.CacheWriteTokens != 700 || u.CacheWrite5mTokens != 200 || u.CacheWrite1hTokens != 500 {
 			t.Fatalf("unexpected summed usage: %+v", *u)
 		}
+		if u.ContextTokens == nil || *u.ContextTokens != 710 {
+			t.Errorf("context tokens = %v, want 710 (10 input, 500 cache read, 200 cache write)", u.ContextTokens)
+		}
 		e := evs[0]
 		e.Vendor = "anthropic"
 		r := cost.Default().Event(e)
@@ -107,6 +110,20 @@ func TestIterationsCacheTokensAndNoDoubleCount(t *testing.T) {
 			t.Fatalf("unexpected usage: %+v", *u)
 		}
 	})
+}
+
+func TestPromptTokensUsesFinalMessageIteration(t *testing.T) {
+	body := `{"model":"claude-opus-5-5","usage":{"input_tokens":60,"cache_read_input_tokens":200,"iterations":[` +
+		`{"type":"message","input_tokens":40,"cache_read_input_tokens":100},` +
+		`{"type":"compaction","input_tokens":1000},` +
+		`{"type":"message","input_tokens":20,"cache_read_input_tokens":100}]}}`
+	u := respond(t, "application/json", body)[0].Usage
+	if u.ContextTokens == nil {
+		t.Fatal("context tokens were omitted")
+	}
+	if got := *u.ContextTokens; got != 120 {
+		t.Errorf("context tokens = %d, want 120", got)
+	}
 }
 
 func TestUnknownIterationTypeLeavesCostIncomplete(t *testing.T) {

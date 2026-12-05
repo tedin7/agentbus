@@ -243,6 +243,21 @@ func (u *usage) totals() (in, out, cacheRead, cacheWrite, write5m, write1h int, 
 	return in, out, cacheRead, cacheWrite, write5m, write1h, unknownIter
 }
 
+// promptTokens records the final message iteration's effective context.
+// Compaction-only replies have no message iteration and report zero at the top level.
+func (u *usage) promptTokens() *int {
+	if len(u.Iterations) == 0 {
+		return nil
+	}
+	tokens := u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens
+	for _, it := range u.Iterations {
+		if it.Type == "message" {
+			tokens = it.InputTokens + it.CacheReadInputTokens + it.CacheCreationInputTokens
+		}
+	}
+	return &tokens
+}
+
 type reply struct {
 	Model      string          `json:"model"`
 	Role       json.RawMessage `json:"role"` // read only to report an unknown role, so kept raw
@@ -632,6 +647,7 @@ func fromReply(r reply, status int, problem string) []event.Event {
 			OutputTokens:       out,
 			CacheReadTokens:    cacheRead,
 			CacheWriteTokens:   cacheWrite,
+			ContextTokens:      u.promptTokens(),
 			CacheWrite5mTokens: write5m,
 			CacheWrite1hTokens: write1h,
 			OutputIncomplete:   u.outputIncomplete,

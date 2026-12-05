@@ -362,6 +362,10 @@ type Usage struct {
 	OutputTokens     int `json:"output_tokens"`
 	CacheReadTokens  int `json:"cache_read_tokens"`
 	CacheWriteTokens int `json:"cache_write_tokens"`
+	// ContextTokens is input plus cache reads and writes for the effective
+	// prompt when usage totals span multiple sampling passes. Nil uses the
+	// normal input and cache counts. Zero means no effective prompt was reported.
+	ContextTokens *int `json:"context_tokens,omitempty" doc:"The effective prompt's input and cache tokens when reported separately from total usage. Zero means no effective prompt was reported."`
 	// CacheWrite5mTokens and CacheWrite1hTokens split CacheWriteTokens by
 	// cache lifetime, when the vendor said which. Each lifetime has its own
 	// price. When they do not add up to CacheWriteTokens, the rest has an
