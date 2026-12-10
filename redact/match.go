@@ -22,6 +22,7 @@ import (
 // number of lengths.
 type matcher struct {
 	byHead map[uint64][]cand // hash of a value's first MinKnown bytes
+	bloom  [1024]uint64      // 64 Kbit L1 pre-filter to skip map lookups on non-matching windows
 }
 
 // cand is a value and its whole hash.
@@ -47,6 +48,16 @@ var basePow = func() []uint64 {
 		p[i] = mulmod(p[i-1], hashBase)
 	}
 	return p
+}()
+
+// dropTable[c] is mersenne61 - (c * basePow[MinKnown-1] mod mersenne61), removing a mulmod per byte.
+var dropTable = func() [256]uint64 {
+	var t [256]uint64
+	pow := basePow[MinKnown-1]
+	for b := 0; b < 256; b++ {
+		t[b] = mersenne61 - mulmod(uint64(b), pow)
+	}
+	return t
 }()
 
 func mulmod(a, b uint64) uint64 {
@@ -76,10 +87,11 @@ func hashOf(s string) uint64 {
 }
 
 func newMatcher(vals []string) *matcher {
-	m := &matcher{byHead: map[uint64][]cand{}}
+	m := &matcher{byHead: make(map[uint64][]cand, len(vals))}
 	for _, v := range vals {
 		h := hashOf(v[:MinKnown])
 		m.byHead[h] = append(m.byHead[h], cand{v, hashOf(v)})
+		m.bloom[(h>>6)&1023] |= 1 << (h & 63)
 	}
 	for _, cs := range m.byHead {
 		sort.Slice(cs, func(i, j int) bool { return len(cs[i].v) > len(cs[j].v) })
@@ -98,31 +110,35 @@ func (m *matcher) Replace(s string) string {
 // place of s, left to right. Every place is tried, so a value that starts
 // inside another is found too; the caller merges overlapping places.
 func (m *matcher) find(s string, add func(i, j int)) {
-	if len(s) < MinKnown {
+	if len(s) < MinKnown || len(m.byHead) == 0 {
 		return
 	}
 	var prefix []uint64 // prefix[k] is the hash of s[:k], made at the first match of a head
 	i := 0
 	h := hashOf(s[:MinKnown])
+	base := hashBase
+	limit := len(s) - MinKnown
 	for {
-		if cs, ok := m.byHead[h]; ok {
-			if prefix == nil {
-				prefix = make([]uint64, len(s)+1)
-				for k := 0; k < len(s); k++ {
-					prefix[k+1] = addmod(mulmod(prefix[k], hashBase), uint64(s[k]))
+		if (m.bloom[(h>>6)&1023] & (1 << (h & 63))) != 0 {
+			if cs, ok := m.byHead[h]; ok {
+				if prefix == nil {
+					prefix = make([]uint64, len(s)+1)
+					for k := 0; k < len(s); k++ {
+						prefix[k+1] = addmod(mulmod(prefix[k], base), uint64(s[k]))
+					}
+				}
+				if n := longestAt(cs, s, i, prefix); n > 0 {
+					// Every place is still tried: another value may start
+					// inside this one (overlapping parts are merged by spans).
+					add(i, i+n)
 				}
 			}
-			if n := longestAt(cs, s, i, prefix); n > 0 {
-				// Every place is still tried: another value may start
-				// inside this one (overlapping parts are merged by spans).
-				add(i, i+n)
-			}
 		}
-		if i+MinKnown >= len(s) {
+		if i >= limit {
 			return
 		}
 		// Drop s[i], add s[i+MinKnown].
-		h = addmod(mulmod(addmod(h, mersenne61-mulmod(uint64(s[i]), basePow[MinKnown-1])), hashBase), uint64(s[i+MinKnown]))
+		h = addmod(mulmod(addmod(h, dropTable[s[i]]), base), uint64(s[i+MinKnown]))
 		i++
 	}
 }

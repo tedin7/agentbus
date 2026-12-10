@@ -28,50 +28,61 @@ func walkStrings(b []byte, rule *JSONRule, f func(string) string) []byte {
 		return []byte(f(string(b)))
 	}
 	type level struct {
-		object bool
-		free   bool   // under a Free key
-		own    bool   // under an Own key: nothing in it is matched
-		key    string // an object's current key
-		ownVal bool   // the current key's value is AgentBus's own
+		object  bool
+		free    bool // under a Free key
+		own     bool // under an Own key: nothing in it is matched
+		freeVal bool // the current key's value is under a Free key
+		ownVal  bool // the current key's value is AgentBus's own
 	}
-	var stack []level
+	var stackBuf [16]level
+	stack := stackBuf[:0]
 	free := rule == nil
-	out := make([]byte, 0, len(b))
+	var out []byte
+	copied := 0
 	expectKey := false
 	for i := 0; i < len(b); {
 		c := b[i]
 		switch c {
 		case '"':
 			j := i + 1
+			hasEscape := false
 			for b[j] != '"' {
 				if b[j] == '\\' {
+					hasEscape = true
 					j++
 				}
 				j++
 			}
-			tok := b[i : j+1]
-			var s string
-			_ = json.Unmarshal(tok, &s) // valid: json.Valid held
 			top := len(stack) - 1
 			switch {
 			case top >= 0 && stack[top].own:
-				out = append(out, tok...)
 				expectKey = false
 			case expectKey:
-				if free || (top >= 0 && stack[top].free) {
-					out = appendString(out, tok, s, f)
-				} else {
-					out = append(out, tok...)
-				}
-				if top >= 0 {
-					stack[top].key = s
-					stack[top].ownVal = !stack[top].free && rule != nil && rule.Own[s]
+				matchKey := free || (top >= 0 && stack[top].free)
+				if matchKey {
+					s := decodeJSONString(b[i:j+1], hasEscape)
+					out, copied = maybeReplaceString(out, b, copied, i, j+1, s, f)
+					if top >= 0 {
+						stack[top].freeVal = rule != nil && rule.Free[s]
+						stack[top].ownVal = false
+					}
+				} else if top >= 0 {
+					if hasEscape {
+						s := decodeJSONString(b[i:j+1], true)
+						stack[top].freeVal = rule != nil && rule.Free[s]
+						stack[top].ownVal = !stack[top].free && rule != nil && rule.Own[s]
+					} else {
+						raw := b[i+1 : j]
+						stack[top].freeVal = rule != nil && rule.Free[string(raw)]
+						stack[top].ownVal = !stack[top].free && rule != nil && rule.Own[string(raw)]
+					}
 				}
 				expectKey = false
 			case top >= 0 && stack[top].object && stack[top].ownVal:
-				out = append(out, tok...)
+				// own value: skip decoding and matching
 			default:
-				out = appendString(out, tok, s, f)
+				s := decodeJSONString(b[i:j+1], hasEscape)
+				out, copied = maybeReplaceString(out, b, copied, i, j+1, s, f)
 			}
 			i = j + 1
 			continue
@@ -79,7 +90,7 @@ func walkStrings(b []byte, rule *JSONRule, f func(string) string) []byte {
 			fr, own := free, false
 			if top := len(stack) - 1; top >= 0 {
 				l := stack[top]
-				fr = l.free || (l.object && rule != nil && rule.Free[l.key])
+				fr = l.free || (l.object && l.freeVal)
 				own = l.own || (l.object && l.ownVal)
 			}
 			stack = append(stack, level{object: c == '{', free: fr, own: own})
@@ -89,22 +100,38 @@ func walkStrings(b []byte, rule *JSONRule, f func(string) string) []byte {
 		case ',':
 			expectKey = len(stack) > 0 && stack[len(stack)-1].object
 		}
-		out = append(out, c)
 		i++
 	}
-	return out
+	if out == nil {
+		res := make([]byte, len(b))
+		copy(res, b)
+		return res
+	}
+	return append(out, b[copied:]...)
 }
 
-// appendString appends tok, a JSON string whose text is s, or f(s) encoded
-// again when f changes it.
-func appendString(out, tok []byte, s string, f func(string) string) []byte {
+func decodeJSONString(tok []byte, hasEscape bool) string {
+	if !hasEscape {
+		return string(tok[1 : len(tok)-1])
+	}
+	var s string
+	_ = json.Unmarshal(tok, &s) // valid: json.Valid held
+	return s
+}
+
+func maybeReplaceString(out, b []byte, copied, start, end int, s string, f func(string) string) ([]byte, int) {
 	r := f(s)
 	if r == s {
-		return append(out, tok...)
+		return out, copied
 	}
+	if out == nil {
+		out = make([]byte, 0, len(b))
+	}
+	out = append(out, b[copied:start]...)
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(r)
-	return append(out, bytes.TrimRight(buf.Bytes(), "\n")...)
+	out = append(out, bytes.TrimRight(buf.Bytes(), "\n")...)
+	return out, end
 }
